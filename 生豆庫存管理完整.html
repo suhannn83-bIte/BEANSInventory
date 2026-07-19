@@ -1,0 +1,711 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>精品咖啡烘焙 ERP 倉管追溯一鍵金鑰與歷史刪除版</title>
+    <script src="https://unpkg.com/vue@3/dist/vue.global.js"></script>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+</head>
+<body class="bg-slate-100 p-4 font-sans md:p-8">
+
+<div id="app" class="max-w-7xl mx-auto space-y-8">
+   
+    <div class="bg-white p-4 rounded-2xl shadow-sm border border-slate-200 flex flex-col md:flex-row justify-between items-center gap-4">
+        <div class="flex items-center gap-3">
+            <span class="text-xs font-bold text-slate-700">
+                <i class="fas fa-shield-alt text-emerald-600"></i> 倉庫運作模式：
+            </span>
+            <span v-if="storageMode === 'cloud'" class="text-xs bg-emerald-50 text-emerald-700 px-2.5 py-1 rounded-md font-mono border border-emerald-200">
+                <i class="fas fa-cloud"></i> 雲端雙軌同步 (進貨單據防護鎖已啟用)
+            </span>
+            <span v-else class="text-xs bg-amber-50 text-amber-700 px-2.5 py-1 rounded-md font-mono border border-amber-200">
+                <i class="fas fa-hdd"></i> 本機離線沙盒模式
+            </span>
+            <span v-if="storageMode === 'cloud'" class="text-xs px-2 py-0.5 rounded font-bold" :class="cachedKey ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-100 text-slate-500'">
+                <i class="fas" :class="cachedKey ? 'fa-key' : 'fa-lock'"></i> {{ cachedKey ? '金鑰已授權' : '尚未驗證' }}
+            </span>
+        </div>
+
+        <div class="flex flex-wrap items-center gap-2">
+            <div class="flex items-center gap-1 border border-slate-200 rounded-lg p-1 bg-slate-50">
+                <span class="text-xs text-slate-500 pl-1">同步狀態:</span>
+                <select :value="storageMode" @change="changeStorageMode($event.target.value)" class="bg-transparent text-xs p-1 focus:outline-none font-bold text-slate-700">
+                    <option value="local">本機獨立運作</option>
+                    <option value="cloud">雲端雙軌同步</option>
+                </select>
+            </div>
+
+            <div v-if="storageMode === 'local'" class="flex items-center gap-2">
+                <input type="file" ref="fileInput" accept=".json" @change="importBackup" class="hidden">
+                <button @click="triggerFileInput" class="bg-white hover:bg-slate-50 text-slate-700 border border-slate-300 text-xs px-3 py-2 rounded-lg font-medium inline-flex items-center gap-1.5 transition-colors">
+                    <i class="fas fa-file-import text-indigo-600"></i> 匯入本機 JSON 備份
+                </button>
+                <button @click="exportBackup" class="bg-slate-800 hover:bg-slate-900 text-white text-xs px-3 py-2 rounded-lg font-medium inline-flex items-center gap-1.5 transition-colors shadow-sm">
+                    <i class="fas fa-file-export text-amber-400"></i> 導出本機 JSON 備份
+                </button>
+            </div>
+
+            <div v-if="storageMode === 'cloud'" class="flex items-center gap-2">
+                <button @click="handleCloudAction('pull')" class="bg-white hover:bg-slate-50 text-slate-700 border border-slate-300 text-xs px-3 py-2 rounded-lg font-medium inline-flex items-center gap-1.5 transition-colors">
+                    <i class="fas fa-cloud-download-alt text-amber-600"></i> 一鍵雲端拉取 (回溯)
+                </button>
+                <button @click="handleCloudAction('push')" class="bg-amber-600 hover:bg-amber-700 text-white text-xs px-3 py-2 rounded-lg font-medium inline-flex items-center gap-1.5 shadow-sm transition-colors">
+                    <i class="fas fa-cloud-upload-alt"></i> 一鍵安全寫入 (覆蓋)
+                </button>
+                <button v-if="cachedKey" @click="clearCachedKey" class="text-slate-400 hover:text-rose-600 text-xs p-2" title="清除記住的密碼">
+                    <i class="fas fa-sign-out-alt"></i>
+                </button>
+
+                <span class="text-xs font-semibold px-2 py-1 rounded-full" :class="{
+                    'bg-slate-100 text-slate-500': syncStatus === 'idle',
+                    'bg-blue-50 text-blue-600 animate-pulse': syncStatus === 'loading',
+                    'bg-emerald-50 text-emerald-600': syncStatus === 'success',
+                    'bg-rose-50 text-rose-600': syncStatus === 'error'
+                }">
+                    {{ syncStatus === 'idle' ? '待命' : syncStatus === 'loading' ? '連線中...' : syncStatus === 'success' ? '同步成功' : '連線失敗' }}
+                </span>
+            </div>
+        </div>
+    </div>
+
+    <div class="grid grid-cols-1 lg:grid-cols-3 gap-8">
+        
+        <div class="lg:col-span-2 space-y-8">
+            
+            <div class="bg-white rounded-2xl shadow-sm border border-slate-200 overflow-hidden">
+                <div class="p-5 border-b border-slate-100 bg-slate-50">
+                    <h2 class="font-bold text-slate-800 text-base inline-flex items-center gap-2">
+                        <i class="fas fa-warehouse text-amber-700"></i> 倉庫生豆進貨與廠商追溯中心
+                    </h2>
+                </div>
+
+                <div class="p-5 space-y-4">
+                    <div class="bg-gradient-to-r from-slate-50 to-amber-50/40 p-4 rounded-xl border border-amber-200/70 space-y-3">
+                        <span class="text-xs font-bold text-amber-800 bg-amber-100/80 px-2 py-0.5 rounded inline-flex items-center gap-1">
+                            <i class="fas fa-file-invoice-dollar"></i> 專業生豆進貨單登記欄
+                        </span>
+                        
+                        <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                            <div>
+                                <label class="block text-xs font-bold text-slate-600 mb-1">生豆品項名稱</label>
+                                <input type="text" v-model="newBean.name" list="existing-beans" placeholder="手打或下拉選擇..." class="w-full text-xs p-2 border border-slate-300 rounded-lg bg-white text-slate-800 font-bold">
+                                <datalist id="existing-beans">
+                                    <option v-for="b in greenStock" :value="b.name">{{ b.name }}</option>
+                                </datalist>
+                            </div>
+                            <div>
+                                <label class="block text-xs font-bold text-slate-600 mb-1">生豆商 (廠商)</label>
+                                <input type="text" v-model="newBean.vendor" placeholder="例如: 圓石 / 聯傑" class="w-full text-xs p-2 border border-slate-300 rounded-lg text-slate-800">
+                            </div>
+                            <div>
+                                <label class="block text-xs font-bold text-slate-600 mb-1">批號 / 產季貨號</label>
+                                <input type="text" v-model="newBean.lotNumber" placeholder="例如: 2026產季 / LOT-992" class="w-full text-xs p-2 border border-slate-300 rounded-lg text-slate-800">
+                            </div>
+                        </div>
+
+                        <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1">
+                            <div>
+                                <label class="block text-xs font-bold text-slate-600 mb-1">本次進貨重量 (kg)</label>
+                                <input type="number" step="0.01" v-model.number="newBean.stock" placeholder="小量或大宗皆可" class="w-full text-xs p-2 border border-slate-300 rounded-lg text-slate-800 font-mono">
+                            </div>
+                            <div>
+                                <label class="block text-xs font-bold text-slate-600 mb-1">本次進貨單價 (元/kg)</label>
+                                <input type="number" v-model.number="newBean.price" placeholder="如: 350" class="w-full text-xs p-2 border border-slate-300 rounded-lg text-slate-800 font-mono">
+                            </div>
+                            <div class="flex items-end">
+                                <button @click="handleSmartInbound" class="w-full bg-amber-600 hover:bg-amber-700 text-white font-bold text-xs py-2.5 px-4 rounded-lg shadow-sm transition-colors inline-flex items-center justify-center gap-1">
+                                    <i class="fas fa-plus-square"></i> 確認進貨單入庫
+                                </button>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="overflow-x-auto">
+                        <table class="w-full text-left border-collapse">
+                            <thead>
+                                <tr class="bg-slate-100 text-slate-700 text-xs font-bold uppercase border-b border-slate-200">
+                                    <th class="p-3">生豆品項名稱</th>
+                                    <th class="p-3">生豆商</th>
+                                    <th class="p-3">批號/產季</th>
+                                    <th class="p-3 w-24 text-right">庫存(kg)</th>
+                                    <th class="p-3 w-28 text-right">加權進價</th>
+                                    <th class="p-3 text-right">移除</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                <tr v-for="(bean, idx) in greenStock" :key="idx" class="border-b border-slate-100 hover:bg-slate-50 transition-colors">
+                                    <td class="p-3">
+                                        <div class="text-sm font-bold text-slate-800">{{ bean.name }}</div>
+                                        <div class="flex items-center gap-1.5 mt-1.5">
+                                            <span class="text-[11px] text-slate-400">安全水位:</span>
+                                            <input type="number" v-model.number="bean.safetyLimit" @change="triggerSave" min="0" step="0.1" class="w-12 text-center text-[11px] font-mono py-0.5 px-1 border border-slate-200 rounded bg-slate-50 focus:bg-white focus:border-emerald-500 text-slate-700 focus:outline-none">
+                                            <span class="text-[11px] text-slate-400">kg</span>
+                                        </div>
+                                        <div v-if="bean.stock <= (bean.safetyLimit || 0)" class="text-[10px] text-rose-600 font-semibold mt-1 flex items-center gap-1">
+                                            <i class="fas fa-exclamation-triangle"></i> 低於安全水位
+                                        </div>
+                                    </td>
+                                    <td class="p-3">
+                                        <input type="text" v-model="bean.vendor" @change="triggerSave" class="w-full min-w-[80px] p-1 border border-slate-200 rounded text-xs text-slate-600">
+                                    </td>
+                                    <td class="p-3">
+                                        <input type="text" v-model="bean.lotNumber" @change="triggerSave" class="w-full min-w-[80px] p-1 border border-slate-200 rounded text-xs text-slate-600 font-mono">
+                                    </td>
+                                    <td class="p-3 text-right">
+                                        <input type="number" step="0.01" v-model.number="bean.stock" @change="triggerSave" class="w-16 p-1 border border-slate-300 rounded text-right text-xs text-slate-800 font-mono font-bold focus:border-amber-500">
+                                    </td>
+                                    <td class="p-3 text-right">
+                                        <div class="flex items-center justify-end gap-1 font-mono text-xs">
+                                            <span class="text-slate-400">$</span>
+                                            <input type="number" v-model.number="bean.price" @change="triggerSave" class="w-16 p-1 border border-slate-300 rounded text-right text-slate-700 focus:border-amber-500">
+                                        </div>
+                                    </td>
+                                    <td class="p-3 text-right">
+                                        <button @click="deleteBean(idx)" class="text-slate-300 hover:text-rose-600 p-2 active:scale-95 touch-manipulation" title="刪除生豆"><i class="fas fa-trash-alt text-xs"></i></button>
+                                    </td>
+                                </tr>
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            </div>
+
+            <div class="bg-white rounded-2xl shadow-sm border border-slate-200 overflow-hidden">
+                <div class="p-5 border-b border-slate-100 bg-slate-50">
+                    <h2 class="font-bold text-slate-800 text-base inline-flex items-center gap-2">
+                        <i class="fas fa-blender text-amber-700"></i> 生產配方與抓料基準檔 (實體重量版)
+                    </h2>
+                </div>
+                <div class="p-5 space-y-6">
+                    <div class="bg-slate-50 p-4 rounded-xl border border-slate-200 space-y-4">
+                        <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                            <div class="sm:col-span-2">
+                                <label class="block text-xs font-bold text-slate-600 mb-1">配方名稱</label>
+                                <input type="text" v-model="newBlend.name" placeholder="例如：曼巴經典風味 (1kg料單)" class="w-full text-xs p-2 border border-slate-300 rounded-lg bg-white text-slate-800">
+                            </div>
+                            <div class="flex items-end">
+                                <button @click="addBlend" class="w-full bg-slate-800 hover:bg-slate-900 text-white font-bold text-xs py-2 px-4 rounded-lg shadow-sm">建檔配方單</button>
+                            </div>
+                        </div>
+                        <div class="space-y-2">
+                            <label class="block text-xs font-bold text-slate-600">調配需要的生豆與公克重</label>
+                            <div v-for="(ing, idx) in newBlend.ingredients" :key="idx" class="flex items-center gap-2 bg-white p-2 rounded-lg border border-slate-200">
+                                <select v-model="ing.beanName" class="text-xs p-1.5 border border-slate-300 rounded bg-slate-50 text-slate-800 flex-1">
+                                    <option value="" disabled>-- 選擇倉庫生豆 --</option>
+                                    <option v-for="b in greenStock" :value="b.name">{{ b.name }}</option>
+                                </select>
+                                <input type="number" v-model.number="ing.amount" placeholder="實重" class="w-24 text-xs p-1.5 border border-slate-300 rounded text-right text-slate-800 font-mono">
+                                <select v-model="ing.unit" class="text-xs p-1.5 border border-slate-300 rounded bg-slate-50 text-slate-800">
+                                    <option value="g">g (公克)</option><option value="kg">kg (公斤)</option>
+                                </select>
+                                <button @click="newBlend.ingredients.splice(idx,1)" class="text-slate-400 hover:text-rose-600 p-2 active:scale-95 touch-manipulation"><i class="fas fa-minus-circle"></i></button>
+                            </div>
+                            <button @click="newBlend.ingredients.push({beanName:'',amount:0,unit:'g'})" class="text-xs text-amber-700 hover:text-amber-800 font-bold inline-flex items-center gap-1"><i class="fas fa-plus-circle"></i> 增加配方原料豆</button>
+                        </div>
+                    </div>
+
+                    <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+                        <div v-for="(bl, idx) in blends" :key="idx" class="border border-slate-200 rounded-xl p-4 bg-white shadow-sm relative group">
+                            <button @click="deleteBlend(idx)" class="absolute top-3 right-3 text-slate-300 hover:text-rose-600 p-2 active:scale-95 touch-manipulation"><i class="fas fa-trash-alt text-xs"></i></button>
+                            <h3 class="font-bold text-slate-800 text-xs mb-2"><i class="fas fa-bookmark text-amber-600 text-xs"></i> {{ bl.name }}</h3>
+                            
+                            <div class="flex items-center justify-between bg-emerald-50 text-emerald-700 text-[11px] font-bold px-2 py-1.5 rounded mb-2">
+                                <span><i class="fas fa-calculator mr-1"></i> 預估生豆配方成本</span>
+                                <span class="font-mono text-sm">${{ getBlendCostPerKg(bl) }} 元 / kg</span>
+                            </div>
+
+                            <ul class="text-xs text-slate-600 space-y-1 bg-slate-50 p-2 rounded-lg font-mono">
+                                <li v-for="ing in bl.ingredients" class="flex justify-between">
+                                    <span>• {{ ing.beanName }}</span>
+                                    <span class="font-bold">{{ ing.amount }}{{ ing.unit }}</span>
+                                </li>
+                            </ul>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <div class="space-y-8">
+            <div class="bg-gradient-to-br from-slate-800 to-slate-900 rounded-2xl shadow-lg border border-slate-700 overflow-hidden text-white sticky top-4">
+                <div class="p-5 border-b border-slate-700/60 bg-black/20">
+                    <h2 class="font-bold text-sm text-amber-400 inline-flex items-center gap-2"><i class="fas fa-fire"></i> 倉庫出庫領料控制台</h2>
+                </div>
+
+                <div class="p-5 space-y-5">
+                    <div class="grid grid-cols-2 gap-2">
+                        <div>
+                            <label class="block text-[11px] text-slate-400 mb-1">排產排程/客戶</label>
+                            <input type="text" v-model="form.customerName" class="w-full text-xs p-2 rounded-lg bg-slate-700 border border-slate-600 text-white">
+                        </div>
+                        <div>
+                            <label class="block text-[11px] text-slate-400 mb-1">批次備註</label>
+                            <input type="text" v-model="form.customerTag" class="w-full text-xs p-2 rounded-lg bg-slate-700 border border-slate-600 text-white">
+                        </div>
+                    </div>
+
+                    <div>
+                        <label class="block text-[11px] text-slate-400 mb-1">投料出庫模式</label>
+                        <div class="grid grid-cols-2 gap-1 bg-black/30 p-1 rounded-lg border border-slate-700">
+                            <button @click="form.mode = 'single'" :class="form.mode === 'single' ? 'bg-amber-600 text-white font-bold' : 'text-slate-400'" class="text-center text-xs py-1.5 rounded">單品生豆出庫</button>
+                            <button @click="form.mode = 'blend'" :class="form.mode === 'blend' ? 'bg-amber-600 text-white font-bold' : 'text-slate-400'" class="text-center text-xs py-1.5 rounded">綜合配方出庫</button>
+                        </div>
+                    </div>
+
+                    <div v-if="form.mode === 'single'">
+                        <label class="block text-[11px] text-slate-400 mb-1">選擇倉庫生豆</label>
+                        <select v-model="form.selectedBeanName" class="w-full text-xs p-2 rounded-lg bg-slate-700 border border-slate-600 text-white">
+                            <option value="" disabled>-- 請選擇生豆 --</option>
+                            <option v-for="b in greenStock" :value="b.name">{{ b.name }} (庫存: {{ b.stock }}kg)</option>
+                        </select>
+                    </div>
+                    <div v-else>
+                        <label class="block text-[11px] text-slate-400 mb-1">選擇生產配方單</label>
+                        <select v-model="form.selectedBlendName" class="w-full text-xs p-2 rounded-lg bg-slate-700 border border-slate-600 text-white">
+                            <option value="" disabled>-- 請選擇配方檔 --</option>
+                            <option v-for="bl in blends" :value="bl.name">{{ bl.name }}</option>
+                        </select>
+                    </div>
+
+                    <div>
+                        <label class="block text-[11px] text-amber-400 font-bold mb-1">預計投入生豆總重量 (kg)</label>
+                        <input type="number" step="0.01" v-model.number="form.weight" class="w-full text-xs p-2 rounded-lg bg-slate-700 border border-slate-600 text-white font-mono text-center font-bold">
+                    </div>
+
+                    <div class="bg-black/30 p-3 rounded-xl border border-slate-700 space-y-2">
+                        <div class="text-[11px] font-bold text-amber-400 flex justify-between">
+                            <span>📦 倉管現場實體抓料與來源追溯</span>
+                        </div>
+                        <div v-if="previewCostDetails.errorMsg" class="text-xs text-rose-400 bg-rose-500/10 p-2 rounded border border-rose-500/30">
+                            {{ previewCostDetails.errorMsg }}
+                        </div>
+                        <div v-else-if="previewCostDetails.list.length > 0" class="space-y-1.5 text-xs text-slate-300">
+                            <div v-for="item in previewCostDetails.list" class="font-mono bg-slate-800/40 p-2 rounded border border-slate-700/50">
+                                <div class="flex justify-between font-bold text-white">
+                                    <span>• {{ item.name }}</span>
+                                    <span class="text-amber-300">需挖取: {{ item.w.toFixed(2) }} kg</span>
+                                </div>
+                                <div class="text-[10px] text-slate-400 mt-1 flex gap-2">
+                                    <span>廠商: <b class="text-slate-300">{{ item.vendor || '未註記' }}</b></span>
+                                    <span>批號: <b class="text-slate-300">{{ item.lotNumber || '未註記' }}</b></span>
+                                </div>
+                            </div>
+                            <div class="border-t border-slate-700 pt-2 flex justify-between font-bold text-amber-300 text-[11px]">
+                                <span>出庫總資產價值:</span>
+                                <span class="text-emerald-400">${{ previewCostDetails.totalCost }} 元</span>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="border-t border-slate-700/60 pt-3 grid grid-cols-2 gap-2">
+                        <div>
+                            <label class="block text-[10px] text-slate-400 mb-0.5">一爆發展時間</label>
+                            <input type="text" v-model="form.qcDevelopmentSeconds" placeholder="例: 90秒" class="w-full text-xs p-2 rounded-lg bg-slate-700 border border-slate-600 text-white">
+                        </div>
+                        <div>
+                            <label class="block text-[10px] text-slate-400 mb-0.5">下豆溫度</label>
+                            <input type="text" v-model="form.qcDropTemperature" placeholder="例: 210°C" class="w-full text-xs p-2 rounded-lg bg-slate-700 border border-slate-600 text-white">
+                        </div>
+                    </div>
+
+                    <button @click="executeBaking" class="w-full bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-600 hover:to-amber-700 text-slate-900 font-bold text-xs py-3 px-4 rounded-xl shadow-md transition-all active:scale-98">
+                        確認出庫投料：扣減倉庫庫存
+                    </button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <div class="bg-white rounded-2xl shadow-sm border border-slate-200 overflow-hidden">
+        <div class="p-5 border-b border-slate-100 bg-slate-50 flex justify-between items-center">
+            <h2 class="font-bold text-slate-800 text-base"><i class="fas fa-history text-amber-700"></i> 倉庫出庫投料與 QC 歷史明細</h2>
+        </div>
+        <div class="p-5 overflow-x-auto">
+            <table class="w-full text-left border-collapse text-xs">
+                <thead>
+                    <tr class="bg-slate-100 text-slate-700 font-bold border-b border-slate-200">
+                        <th class="p-3">出庫時間</th><th class="p-3">生產批號</th><th class="p-3">排程/客戶</th><th class="p-3">出庫品項</th><th class="p-3">生豆扣倉與追溯明細</th><th class="p-3 text-right">總投入重</th><th class="p-3 text-right">出庫生豆總值</th><th class="p-3 text-center w-16">刪除</th>
+                    </tr>
+                </thead>
+                <tbody class="divide-y divide-slate-100">
+                    <tr v-for="(h, idx) in history" :key="idx" class="hover:bg-slate-50">
+                        <td class="p-3 text-slate-500 font-mono">{{ h.timestamp }}</td>
+                        <td class="p-3 font-mono font-bold text-slate-700">{{ h.id }}</td>
+                        <td class="p-3 font-medium">{{ h.customerName }}</td>
+                        <td class="p-3 font-bold text-amber-800">{{ h.displayName }}</td>
+                        <td class="p-3 text-slate-600 font-medium">{{ h.detailSummary }}</td>
+                        <td class="p-3 text-right font-mono font-bold text-slate-800">{{ h.weight }} kg</td>
+                        <td class="p-3 text-right font-mono font-bold text-emerald-600">${{ h.costAmount }}</td>
+                        <td class="p-3 text-center">
+                            <button @click="deleteHistoryRow(idx)" class="text-slate-300 hover:text-rose-600 p-2 active:scale-95 touch-manipulation transition-colors" title="刪除此筆歷史">
+                                <i class="fas fa-trash-alt text-xs"></i>
+                            </button>
+                        </td>
+                    </tr>
+                </tbody>
+            </table>
+        </div>
+    </div>
+
+    <div v-if="modal.show" class="fixed inset-0 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4 z-50">
+        <div class="bg-white rounded-2xl shadow-xl border border-slate-200 max-w-md w-full overflow-hidden">
+            <div class="p-5 bg-slate-50 border-b border-slate-100 flex items-center gap-2 text-slate-800">
+                <i class="fas fa-lock text-amber-600"></i>
+                <h3 class="font-bold text-sm">雲端權限安全身份驗證</h3>
+            </div>
+            <div class="p-5 space-y-4">
+                <p class="text-xs text-slate-500 leading-relaxed">
+                    解鎖雲端同步金鑰。此密碼將在您**關閉本分頁前持續有效**，無需重複輸入。
+                </p>
+                <div class="relative">
+                    <input 
+                        type="password" 
+                        v-model="modal.passwordInput" 
+                        ref="modalInput"
+                        @keyup.enter="submitPasswordModal"
+                        placeholder="請輸入安全同步密碼" 
+                        class="w-full text-sm p-3 border border-slate-300 rounded-xl bg-slate-50 text-slate-800 tracking-widest font-mono focus:outline-none focus:border-amber-500 focus:bg-white"
+                    >
+                </div>
+            </div>
+            <div class="p-4 bg-slate-50 border-t border-slate-100 flex justify-end gap-2 text-xs">
+                <button @click="closePasswordModal" class="px-4 py-2 bg-white hover:bg-slate-100 text-slate-600 border border-slate-200 rounded-lg font-medium">取消</button>
+                <button @click="submitPasswordModal" class="px-4 py-2 bg-amber-600 hover:bg-amber-700 text-white font-bold rounded-lg shadow-sm">確認送出驗證</button>
+            </div>
+        </div>
+    </div>
+
+</div>
+
+<script>
+    const CLOUD_URL = "https://script.google.com/macros/s/AKfycbxs3oiLW43HRfBuX0bqWxQOCUiH7h_wWSA9BhtMSccDK7jbd_Fw5ny09QH2eQ1a8GLEpA/exec";
+ 
+    const { createApp, ref, computed, nextTick } = Vue;
+ 
+    createApp({
+        setup() {
+            const fileInput = ref(null);
+            const modalInput = ref(null);
+            const storageMode = ref(localStorage.getItem('coffee_erp_storageMode') || 'local');
+            const syncStatus = ref('idle');
+            const modal = ref({ show: false, type: 'pull', passwordInput: '' });
+            
+            const cachedKey = ref(sessionStorage.getItem('coffee_erp_cachedKey') || '');
+
+            const greenStock = ref([]);
+            const blends = ref([]);
+            const history = ref([]);
+
+            const newBean = ref({ name: '', stock: '', price: '', safetyLimit: 5, vendor: '', lotNumber: '' });
+            const newBlend = ref({ name: '', ingredients: [{ beanName: '', amount: 0, unit: 'g' }] });
+            const form = ref({ customerName: '', customerTag: '', roastLevel: '中焙', mode: 'single', selectedBeanName: '', selectedBlendName: '', weight: '', qcDevelopmentSeconds: '', qcDropTemperature: '' });
+ 
+            const cleanName = (str) => String(str || '').trim().replace(/\s+/g, ' ').toLowerCase();
+            const triggerFileInput = () => { fileInput.value.click(); };
+ 
+            const handleCloudAction = (actionType) => {
+                if (cachedKey.value) {
+                    if (actionType === 'push') executeSyncToCloud(cachedKey.value);
+                    if (actionType === 'pull') executeSyncFromCloud(cachedKey.value);
+                } else {
+                    openPasswordModal(actionType);
+                }
+            };
+
+            const openPasswordModal = (actionType) => {
+                modal.value.type = actionType;
+                modal.value.passwordInput = '';
+                modal.value.show = true;
+                nextTick(() => { if (modalInput.value) modalInput.value.focus(); });
+            };
+
+            const closePasswordModal = () => {
+                modal.value.show = false;
+                modal.value.passwordInput = '';
+            };
+
+            const submitPasswordModal = () => {
+                const psw = modal.value.passwordInput;
+                const action = modal.value.type;
+                closePasswordModal();
+                if (!psw) return alert('⚠️ 密碼不可為空！');
+                if (action === 'push') executeSyncToCloud(psw);
+                if (action === 'pull') executeSyncFromCloud(psw);
+            };
+
+            const clearCachedKey = () => {
+                cachedKey.value = '';
+                sessionStorage.removeItem('coffee_erp_cachedKey');
+                alert('🔑 金鑰快取已清除！下一次與雲端連線將重新驗證密碼。');
+            };
+
+            const deleteHistoryRow = (idx) => {
+                const target = history.value[idx];
+                if (confirm(`⚠️ 確定要刪除批號「${target.id}」(${target.displayName}) 的出庫紀錄嗎？\n\n(系統若處於雲端同步模式，此操作將自動即時發布至雲端)`)) {
+                    history.value.splice(idx, 1);
+                    triggerSave();
+                }
+            };
+
+            const handleSmartInbound = () => {
+                const nameClean = newBean.value.name.trim();
+                const inboundStock = Number(newBean.value.stock) || 0;
+                const inboundPrice = Number(newBean.value.price) || 0;
+                const vendorStr = newBean.value.vendor.trim();
+                const lotStr = newBean.value.lotNumber.trim();
+
+                if (!nameClean) return alert('請輸入或選擇生豆名稱');
+                if (inboundStock <= 0) return alert('請輸入進貨重量');
+                if (inboundPrice <= 0) return alert('請輸入進貨單價');
+
+                const existingIndex = greenStock.value.findIndex(b => cleanName(b.name) === cleanName(nameClean));
+
+                if (existingIndex !== -1) {
+                    const oldBean = greenStock.value[existingIndex];
+                    if (confirm(`確定執行「進貨累加與移動加權單價精算」嗎？`)) {
+                        const oldStock = Number(oldBean.stock) || 0;
+                        const oldPrice = Number(oldBean.price) || 0;
+                        
+                        // ✨ 優化 3：高精度浮點數防呆 (解決 JS 加減法誤差)
+                        const totalStock = parseFloat((oldStock + inboundStock).toFixed(4));
+                        
+                        const weightedPrice = totalStock > 0 
+                            ? Math.round(((oldStock * oldPrice) + (inboundStock * inboundPrice)) / totalStock)
+                            : 0;
+
+                        oldBean.stock = totalStock;
+                        oldBean.price = weightedPrice;
+                        if (vendorStr) oldBean.vendor = vendorStr;
+                        if (lotStr) oldBean.lotNumber = lotStr;
+                        
+                        newBean.value = { name: '', stock: '', price: '', safetyLimit: 5, vendor: '', lotNumber: '' };
+                        triggerSave();
+                    }
+                } else {
+                    greenStock.value.push({ name: nameClean, stock: inboundStock, price: inboundPrice, safetyLimit: 5, vendor: vendorStr, lotNumber: lotStr });
+                    newBean.value = { name: '', stock: '', price: '', safetyLimit: 5, vendor: '', lotNumber: '' };
+                    triggerSave();
+                }
+            };
+
+            const exportBackup = () => {
+                const backupData = { version: "coffee-erp-historydelete-v1", exportTime: new Date().toISOString(), greenStock: greenStock.value, blends: blends.value, history: history.value };
+                const blob = new Blob([JSON.stringify(backupData, null, 2)], { type: 'application/json' });
+                const link = document.createElement("a");
+                link.href = URL.createObjectURL(blob);
+                link.setAttribute("download", `咖啡倉庫ERP_全功能版_${new Date().toISOString().slice(0,10)}.json`);
+                link.click();
+            };
+ 
+            const importBackup = (event) => {
+                const file = event.target.files[0]; if (!file) return;
+                const reader = new FileReader();
+                reader.onload = (e) => {
+                    try {
+                        const imported = JSON.parse(e.target.result);
+                        if (!imported.greenStock || !imported.blends || !imported.history) return alert("⚠️ 檔案格式不符！");
+                        greenStock.value = imported.greenStock; blends.value = imported.blends; history.value = imported.history;
+                        triggerSave(); alert("🎉 資料成功還原！");
+                    } catch (err) { alert("🚨 讀取失敗"); }
+                };
+                reader.readAsText(file);
+            };
+ 
+            const deleteBean = (idx) => { 
+                if(confirm('確定要移出此生豆品項？\n\n(系統若處於雲端同步模式，此操作將自動即時發布至雲端)')) { 
+                    greenStock.value.splice(idx, 1); 
+                    triggerSave(); 
+                } 
+            };
+ 
+            const addBlend = () => {
+                const b = newBlend.value; if (!b.name.trim()) return alert('請輸入配方單名稱');
+                let totalKg = 0;
+                const standardIngredients = b.ingredients.map(i => {
+                    totalKg += i.unit === 'g' ? (Number(i.amount)/1000) : Number(i.amount);
+                    return { beanName: i.beanName.trim(), amount: Number(i.amount), unit: i.unit };
+                });
+                blends.value.push({ name: b.name.trim(), baseTotalKg: totalKg, ingredients: standardIngredients });
+                newBlend.value = { name: '', ingredients: [{ beanName: '', amount: 0, unit: 'g' }] };
+                triggerSave();
+            };
+ 
+            const deleteBlend = (idx) => { 
+                if (confirm('確定移除此配方設定？\n\n(系統若處於雲端同步模式，此操作將自動即時發布至雲端)')) { 
+                    blends.value.splice(idx, 1); 
+                    triggerSave(); 
+                } 
+            };
+
+            // ✨ 優化 2：配方每公斤成本即時試算邏輯
+            const getBlendCostPerKg = (blend) => {
+                let totalCost = 0;
+                let totalWeightInKg = 0;
+
+                if (!blend.ingredients || blend.ingredients.length === 0) return 0;
+
+                blend.ingredients.forEach(ing => {
+                    const bean = greenStock.value.find(b => cleanName(b.name) === cleanName(ing.beanName));
+                    if (bean) {
+                        const weightInKg = ing.unit === 'g' ? (ing.amount / 1000) : ing.amount;
+                        totalCost += weightInKg * (bean.price || 0);
+                        totalWeightInKg += weightInKg;
+                    }
+                });
+
+                if (totalWeightInKg === 0) return 0;
+                return Math.round(totalCost / totalWeightInKg); 
+            };
+ 
+            const previewCostDetails = computed(() => {
+                const f = form.value; const weightNum = Number(f.weight) || 0;
+                let list = []; let errorMsg = "";
+                if (f.mode === 'single') {
+                    if (!f.selectedBeanName) return { list: [], totalCost: 0, errorMsg: "" };
+                    const target = greenStock.value.find(b => cleanName(b.name) === cleanName(f.selectedBeanName));
+                    if (!target) errorMsg = "倉庫無此單品";
+                    else list.push({ name: target.name, w: weightNum, cost: Math.round(weightNum * target.price), vendor: target.vendor, lotNumber: target.lotNumber });
+                } else {
+                    if (!f.selectedBlendName) return { list: [], totalCost: 0, errorMsg: "" };
+                    const targetBlend = blends.value.find(b => cleanName(b.name) === cleanName(f.selectedBlendName));
+                    if (!targetBlend) errorMsg = "找不到配方檔";
+                    else {
+                        let baseTotalKg = targetBlend.baseTotalKg || 1; const ratio = weightNum / baseTotalKg;
+                        for (let ing of targetBlend.ingredients) {
+                            const bean = greenStock.value.find(b => cleanName(b.name) === cleanName(ing.beanName));
+                            if (!bean) { errorMsg = `成分「${ing.beanName}」與倉庫名稱不符`; list = []; break; }
+                            const ingBaseKg = ing.unit === 'g' ? (ing.amount / 1000) : ing.amount;
+                            list.push({ name: bean.name, w: ingBaseKg * ratio, cost: Math.round((ingBaseKg * ratio) * bean.price), vendor: bean.vendor, lotNumber: bean.lotNumber });
+                        }
+                    }
+                }
+                return { list, totalCost: list.reduce((sum, item) => sum + item.cost, 0), errorMsg };
+            });
+ 
+            const executeBaking = () => {
+                const f = form.value; const weightNum = Number(f.weight) || 0;
+                if (!f.customerName) return alert('請輸入排程名稱或客戶名稱');
+                if (weightNum <= 0) return alert('請輸入預計出庫總量(kg)');
+                const pc = previewCostDetails.value; if (pc.errorMsg) return alert(pc.errorMsg);
+ 
+                for (let req of pc.list) {
+                    const stockBean = greenStock.value.find(b => cleanName(b.name) === cleanName(req.name));
+                    if (!stockBean || stockBean.stock < req.w) return alert(`領料失敗！倉庫中的「${req.name}」目前庫存不足！`);
+                }
+                
+                pc.list.forEach(req => {
+                    const stockBean = greenStock.value.find(b => cleanName(b.name) === cleanName(req.name));
+                    if (stockBean) {
+                        // ✨ 優化 3：高精度浮點數防呆 (避免庫存出現 5.000000002 這種數字)
+                        const calculatedStock = stockBean.stock - req.w;
+                        stockBean.stock = parseFloat(calculatedStock.toFixed(4));
+                    }
+                });
+ 
+                const now = new Date();
+                const timestamp = `${now.getFullYear()}-${String(now.getMonth()+1).padStart(2,'0')}-${String(now.getDate()).padStart(2,'0')} ${String(now.getHours()).padStart(2,'0')}:${String(now.getMinutes()).padStart(2,'0')}`;
+                const trackingSummary = pc.list.map(l => `${l.name}(挖:${l.w.toFixed(2)}kg)[${l.vendor || '無廠商'}-${l.lotNumber || '無批號'}]`).join(', ');
+
+                history.value.unshift({
+                    id: 'WOUT-' + now.getTime().toString().slice(-6), timestamp, customerName: f.customerName, customerTag: f.customerTag, roastLevel: f.roastLevel,
+                    displayName: f.mode === 'single' ? '[單品] ' + f.selectedBeanName : '[配方] ' + f.selectedBlendName,
+                    detailSummary: trackingSummary, weight: weightNum, costAmount: pc.totalCost, qcSeconds: f.qcDevelopmentSeconds, qcTemp: f.qcDropTemperature,
+                });
+                f.weight = ''; f.qcDevelopmentSeconds = ''; f.qcDropTemperature = '';
+                triggerSave();
+            };
+ 
+            const triggerSave = () => {
+                localStorage.setItem('coffee_erp_greenStock', JSON.stringify(greenStock.value));
+                localStorage.setItem('coffee_erp_blends', JSON.stringify(blends.value));
+                localStorage.setItem('coffee_erp_history', JSON.stringify(history.value));
+
+                if (storageMode.value === 'cloud' && cachedKey.value) {
+                    executeSyncToCloud(cachedKey.value, true);
+                }
+            };
+ 
+            const executeSyncToCloud = async (key, isAuto = false) => {
+                if (!CLOUD_URL) return;
+                syncStatus.value = 'loading';
+                try {
+                    const res = await fetch(CLOUD_URL, {
+                        method: "POST", mode: "cors", headers: { "Content-Type": "text/plain;charset=utf-8" },
+                        body: JSON.stringify({ passkey: key, action: "saveAll", beans: greenStock.value, blends: blends.value, history: history.value })
+                    });
+                    const json = await res.json();
+                    if (json.status === "success") { 
+                        syncStatus.value = 'success'; 
+                        cachedKey.value = key;
+                        sessionStorage.setItem('coffee_erp_cachedKey', key);
+                        if (!isAuto) alert("☁️ 雲端寫入覆蓋成功！");
+                    } else { 
+                        syncStatus.value = 'error'; 
+                        if (!isAuto) alert("❌ 密碼驗證失敗！"); 
+                    }
+                } catch (err) { 
+                    syncStatus.value = 'error'; 
+                    if (!isAuto) alert("💥 連線失敗"); 
+                }
+            };
+ 
+            const executeSyncFromCloud = async (key, isAuto = false) => {
+                if (!CLOUD_URL) return;
+                syncStatus.value = 'loading';
+                try {
+                    const res = await fetch(`${CLOUD_URL}?action=getAll&passkey=${encodeURIComponent(key)}&_t=${new Date().getTime()}`);
+                    const json = await res.json();
+                    if (json.status === "success") {
+                        greenStock.value = json.data.beans || []; 
+                        blends.value = json.data.blends || []; 
+                        history.value = json.data.history || [];
+                        
+                        localStorage.setItem('coffee_erp_greenStock', JSON.stringify(greenStock.value));
+                        localStorage.setItem('coffee_erp_blends', JSON.stringify(blends.value));
+                        localStorage.setItem('coffee_erp_history', JSON.stringify(history.value));
+
+                        syncStatus.value = 'success'; 
+                        cachedKey.value = key;
+                        sessionStorage.setItem('coffee_erp_cachedKey', key);
+                        if (!isAuto) alert("☁️ 雲端拉取成功！已同步至最新狀態！");
+                    } else { 
+                        syncStatus.value = 'error'; 
+                        if (!isAuto) alert("❌ 密碼驗證失敗！"); 
+                    }
+                } catch (err) { 
+                    syncStatus.value = 'error'; 
+                    if (!isAuto) alert("💥 連線失敗"); 
+                }
+            };
+ 
+            const changeStorageMode = (mode) => {
+                storageMode.value = mode; localStorage.setItem('coffee_erp_storageMode', mode);
+                if (mode === 'cloud') handleCloudAction('pull');
+            };
+ 
+            (() => {
+                const lsStock = localStorage.getItem('coffee_erp_greenStock');
+                const lsBlends = localStorage.getItem('coffee_erp_blends');
+                const lsHistory = localStorage.getItem('coffee_erp_history');
+                
+                if (lsStock) greenStock.value = JSON.parse(lsStock);
+                else greenStock.value = [
+                    { name: '哥倫比亞 琥珀莊園', stock: 50.00, price: 320, safetyLimit: 5, vendor: '圓石生豆', lotNumber: '2025產季-01' },
+                    { name: '衣索比亞 耶加雪菲', stock: 30.00, price: 450, safetyLimit: 5, vendor: '聯傑咖啡', lotNumber: 'LOT-3392' }
+                ];
+                if (lsBlends) blends.value = JSON.parse(lsBlends);
+                if (lsHistory) history.value = JSON.parse(lsHistory);
+
+                if (storageMode.value === 'cloud' && cachedKey.value) {
+                    executeSyncFromCloud(cachedKey.value, true);
+                }
+            })();
+ 
+            return { getBlendCostPerKg, deleteHistoryRow, cachedKey, clearCachedKey, handleCloudAction, modalInput, modal, openPasswordModal, closePasswordModal, submitPasswordModal, handleSmartInbound, fileInput, triggerFileInput, exportBackup, importBackup, greenStock, blends, history, newBean, newBlend, form, previewCostDetails, deleteBean, addBlend, deleteBlend, executeBaking, storageMode, syncStatus, changeStorageMode };
+        }
+    }).mount('#app');
+</script>
+</body>
+</html>
